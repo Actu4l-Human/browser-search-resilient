@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { config } from '../config.js';
 import { parsePublicUrl } from '../security/url.js';
 import type { SearchAttempt, SearchOptions, SearchResult, SearchResponse } from '../types.js';
+import { readServiceJson } from '../util/service-json.js';
 
 export function normalizeDomain(value: string): string {
   return value
@@ -53,11 +54,12 @@ export async function searchSearxng(query: string, options: SearchOptions = {}):
       await response.body?.cancel().catch(() => undefined);
       throw new Error(`SearXNG returned HTTP ${response.status}`);
     }
-    const payload = (await response.json()) as { results?: Array<Record<string, unknown>> };
+    const payload = (await readServiceJson(response, 'SearXNG')) as { results?: Array<Record<string, unknown>> } | null;
+    if (!Array.isArray(payload?.results)) throw new Error('SearXNG returned an invalid results list');
     const maxResults = Math.max(1, Math.min(options.maxResults ?? 10, 50));
     const results: SearchResult[] = [];
     const seen = new Set<string>();
-    for (const item of payload.results ?? []) {
+    for (const item of payload.results) {
       if (results.length >= maxResults) break;
       if (!item || typeof item.url !== 'string') continue;
       try {

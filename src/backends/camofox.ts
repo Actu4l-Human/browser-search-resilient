@@ -4,6 +4,7 @@ import { classify } from '../classifier.js';
 import { config } from '../config.js';
 import { isSecurityPolicyError, resolvePublicUrl } from '../security/url.js';
 import type { FetchAttempt, LinkResult } from '../types.js';
+import { readServiceJson, ServiceJsonError } from '../util/service-json.js';
 import { normalizeWhitespace, truncate } from '../util/text.js';
 
 async function call(path: string, init?: RequestInit): Promise<Response> {
@@ -67,12 +68,13 @@ async function waitForReady(tabId: string): Promise<void> {
         body: JSON.stringify({ userId: config.camofoxUserId, expression }),
       });
       if (evaluated.ok) {
-        const payload = (await evaluated.json()) as Record<string, unknown>;
+        const payload = (await readServiceJson(evaluated, 'Camofox')) as Record<string, unknown>;
         const ready = String(payload.result ?? payload.value ?? payload.data ?? '').toLowerCase();
         if (ready === 'complete') return;
       }
-    } catch {
-      // ignore transient evaluate errors during load
+    } catch (error) {
+      // Ignore transient loading errors, but do not repeatedly read a rejected body.
+      if (error instanceof ServiceJsonError) throw error;
     }
     const remaining = deadline - Date.now();
     if (remaining > 0) await delay(Math.min(500, remaining));
@@ -93,7 +95,7 @@ export async function fetchCamofox(url: string, maxCharacters: number, includeLi
       }),
     });
     if (!create.ok) throw new Error(`Camofox create tab failed: HTTP ${create.status}`);
-    const created = (await create.json()) as Record<string, unknown>;
+    const created = (await readServiceJson(create, 'Camofox')) as Record<string, unknown>;
     tabId = String(created.tabId ?? created.id ?? '');
     if (!tabId) throw new Error('Camofox did not return a tabId');
 
@@ -112,7 +114,7 @@ export async function fetchCamofox(url: string, maxCharacters: number, includeLi
         body: JSON.stringify({ userId: config.camofoxUserId, expression }),
       });
       if (evaluated.ok) {
-        const parsed = parseEvaluateResult(await evaluated.json());
+        const parsed = parseEvaluateResult(await readServiceJson(evaluated, 'Camofox'));
         if (parsed) {
           title = parsed.title;
           finalUrl = parsed.url || finalUrl;
@@ -125,7 +127,7 @@ export async function fetchCamofox(url: string, maxCharacters: number, includeLi
     if (!content) {
       const snapshot = await call(`/tabs/${encodeURIComponent(tabId)}/snapshot?userId=${encodeURIComponent(config.camofoxUserId)}`);
       if (!snapshot.ok) throw new Error(`Camofox snapshot failed: HTTP ${snapshot.status}`);
-      const payload = await snapshot.json();
+      const payload = await readServiceJson(snapshot, 'Camofox');
       content = extractSnapshotText(payload);
     }
 

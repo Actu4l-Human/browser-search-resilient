@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fetchCamofox } from '../src/backends/camofox.js';
-import { browserSearchResults, googleSearchUrl, health, webFetch } from '../src/orchestrator.js';
+import { config } from '../src/config.js';
+import { browserSearchResults, googleSearchUrl, health, webFetch, webSearch } from '../src/orchestrator.js';
 import { searchSearxng } from '../src/search/searxng.js';
 
 test('webFetch terminates immediately when the requested URL is private', async () => {
@@ -133,6 +134,111 @@ test('search keeps valid rows around null entries and releases failed responses'
     assert.equal(canceled, true);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('malformed search replies are not empty successes and cannot echo private response bodies', async (t) => {
+  const fallback = config.searchBrowserFallback;
+  config.searchBrowserFallback = false;
+  t.after(() => {
+    config.searchBrowserFallback = fallback;
+  });
+  let body = '';
+  t.mock.method(globalThis, 'fetch', async () => new Response(body));
+  for (body of ['<private-fixture>', 'null', '{}', '{"results":null}', '{"results":"wrong"}']) {
+    const failed = await webSearch('invalid search fixture');
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.attempts[0]?.outcome, 'failed');
+    assert.doesNotMatch(failed.attempts[0]?.reason ?? '', /private-fixture/);
+  }
+  body = '{"results":[]}';
+  const empty = await webSearch('empty search fixture');
+  assert.equal(empty.status, 'success');
+  assert.deepEqual(empty.results, []);
+});
+
+test('search reads split UTF-8 at the byte ceiling and cancels the first oversized chunk', { timeout: 2000 }, async (t) => {
+  const bytes = new TextEncoder().encode(JSON.stringify({ results: [{ title: 'Café', url: 'https://example.org/' }] }));
+  const split = bytes.indexOf(0xc3) + 1;
+  const saved = config.maxResponseBytes;
+  config.maxResponseBytes = bytes.length;
+  t.after(() => {
+    config.maxResponseBytes = saved;
+  });
+  let oversized = false;
+  let canceled = false;
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes.subarray(0, split));
+            controller.enqueue(bytes.subarray(split));
+            if (oversized) controller.enqueue(Uint8Array.of(32));
+            else controller.close();
+          },
+          cancel() {
+            canceled = true;
+          },
+        }),
+      ),
+  );
+  const exact = await searchSearxng('exact');
+  assert.equal(exact.results[0]?.title, 'Café');
+  oversized = true;
+  const failed = await searchSearxng('oversized');
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.attempts[0]?.reason ?? '', /exceeded .* bytes/);
+  assert.deepEqual(failed.results, []);
+  assert.equal(canceled, true);
+});
+
+test('extraction backends reject oversized replies and keep internal worker errors private', async (t) => {
+  const saved = { maxResponseBytes: config.maxResponseBytes, crawl4aiEnabled: config.crawl4aiEnabled };
+  config.maxResponseBytes = 256;
+  config.crawl4aiEnabled = true;
+  t.after(() => Object.assign(config, saved));
+  let body = JSON.stringify({ success: true, markdown: 'large '.repeat(100) });
+  let status = 200;
+  let closed = 0;
+  let corruptReady = false;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'DELETE') {
+      closed++;
+      return new Response(null, { status: 204 });
+    }
+    const path = new URL(String(input)).pathname;
+    if (path === '/tabs') return Response.json({ tabId: 'synthetic-tab' });
+    if (path.endsWith('/evaluate') && corruptReady) {
+      corruptReady = false;
+      return new Response(Uint8Array.of(0xff));
+    }
+    if (path.endsWith('/evaluate')) return Response.json({ result: 'complete' });
+    return new Response(body, { status });
+  });
+  for (const backend of ['crawl4ai', 'camofox'] as const) {
+    const large = await webFetch('https://93.184.216.34/large', { backend });
+    assert.equal(large.result.outcome, 'network_error');
+    assert.equal(large.result.content, undefined);
+    assert.match(large.result.reason ?? '', /exceeded 256 bytes/);
+  }
+  assert.equal(closed, 1);
+  corruptReady = true;
+  const invalid = await fetchCamofox('https://93.184.216.34/invalid', 1000, false);
+  assert.equal(invalid.outcome, 'network_error');
+  assert.match(invalid.reason ?? '', /UTF-8/);
+  assert.equal(closed, 2);
+  body = '{"success":"false","markdown":"not an extraction"}';
+  assert.equal((await webFetch('https://93.184.216.34/invalid', { backend: 'crawl4ai' })).result.outcome, 'network_error');
+  for (const code of [200, 503]) {
+    status = code;
+    body = '{"success":false,"error":"private-fixture","detail":"private-fixture"}';
+    const failed = await webFetch('https://93.184.216.34/error', { backend: 'crawl4ai' });
+    assert.equal(failed.result.outcome, 'network_error');
+    assert.doesNotMatch(JSON.stringify(failed), /private-fixture/);
+    if (code === 503) assert.match(failed.result.reason ?? '', /503/);
   }
 });
 

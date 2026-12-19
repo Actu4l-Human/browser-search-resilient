@@ -117,6 +117,7 @@ See `docs/clients.md` for Kilo, OpenCode, and Pydantic Deep configuration.
 - The orchestrator binds to `127.0.0.1` by default; the Compose override publishes it on the host loopback. Set `HOST` explicitly and always set `BROWSER_SEARCH_API_KEY` when binding a non-loopback address.
 - Optional features, all off by default: response caching (`CACHE_ENABLED`), per-peer rate limiting (`RATE_LIMIT_RPM` / `RATE_LIMIT_BURST`), and robots.txt enforcement (`ROBOTS_ENABLED`). Behind LiteLLM, multiple agents may share one peer address.
 - `DIRECT_TIMEOUT_MS` covers the complete HTTP attempt, including the response body. Partial and oversized documents are not returned as successes.
+- `MAX_RESPONSE_BYTES` (default `5000000`) also caps each SearXNG, Camofox and Crawl4AI JSON reply after decompression. A missing or invalid search result list is a failed attempt, not an empty search. Diagnostics omit malformed response text and internal extraction error details.
 - With `ROBOTS_ENABLED=true`, a missing `robots.txt` (404) permits a direct fetch. A timeout, interrupted or oversized rules file, HTTP 429, or server error blocks the fetch without caching permission. The next request checks again.
 - PDF responses (`application/pdf`) are extracted to text by the direct backend.
 - OpenMetrics are exposed at `/metrics`.
