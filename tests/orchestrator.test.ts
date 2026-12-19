@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fetchCamofox } from '../src/backends/camofox.js';
 import { browserSearchResults, googleSearchUrl, health, webFetch } from '../src/orchestrator.js';
 import { searchSearxng } from '../src/search/searxng.js';
 
@@ -101,6 +102,79 @@ test('both search backends enforce the same normalized include and exclude domai
         ['https://support.example.com/guide'],
       );
     }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('search keeps valid rows around null entries and releases failed responses', async () => {
+  const originalFetch = globalThis.fetch;
+  let canceled = false;
+  try {
+    globalThis.fetch = async () => Response.json({ results: [{ url: 'https://example.org/a' }, null, { url: 'https://example.org/b' }] });
+    const response = await searchSearxng('sample');
+    assert.deepEqual(
+      response.results.map((entry) => entry.url),
+      ['https://example.org/a', 'https://example.org/b'],
+    );
+
+    globalThis.fetch = async () =>
+      new Response(
+        new ReadableStream({
+          cancel() {
+            canceled = true;
+          },
+        }),
+        { status: 503 },
+      );
+    const failed = await searchSearxng('unavailable');
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.attempts[0]?.reason ?? '', /503/);
+    assert.equal(canceled, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('deadlines cover stalled response bodies and still close an opened browser tab', async (t) => {
+  const originalFetch = globalThis.fetch;
+  let closed = false;
+  let deadline: AbortController | undefined;
+  t.mock.method(AbortSignal, 'timeout', () => {
+    deadline = new AbortController();
+    return deadline.signal;
+  });
+  globalThis.fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (init?.method === 'DELETE') {
+      closed = path === '/tabs/test-tab';
+      return new Response(null, { status: 204 });
+    }
+    if (path === '/tabs') return Response.json({ tabId: 'test-tab' });
+    if (path.endsWith('/evaluate')) return Response.json({ result: 'complete' });
+    // No prefetch: expire the deadline only after the caller starts reading JSON.
+    return new Response(
+      new ReadableStream(
+        {
+          pull(controller) {
+            deadline?.abort();
+            init?.signal?.throwIfAborted();
+            controller.enqueue(new TextEncoder().encode('{"results":[]}'));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    );
+  };
+  try {
+    const search = await searchSearxng('delayed');
+    assert.equal(search.status, 'failed');
+    assert.match(search.attempts[0]?.reason ?? '', /abort|timeout|timed out/i);
+    const browser = await fetchCamofox('https://93.184.216.34/', 1000, false);
+    assert.equal(browser.outcome, 'network_error');
+    assert.match(browser.reason ?? '', /abort|timeout|timed out/i);
+    assert.equal(closed, true);
   } finally {
     globalThis.fetch = originalFetch;
   }

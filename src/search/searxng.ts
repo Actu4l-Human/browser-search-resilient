@@ -41,31 +41,27 @@ export async function searchSearxng(query: string, options: SearchOptions = {}):
     const categories = sanitizeCategories(options.categories);
     if (categories?.length) endpoint.searchParams.set('categories', categories.join(','));
     if (options.timeRange) endpoint.searchParams.set('time_range', options.timeRange);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), config.directTimeoutMs);
-    let response: Response;
-    try {
-      response = await fetch(endpoint, {
-        signal: controller.signal,
-        headers: {
-          Accept: 'application/json',
-          'X-Forwarded-For': '127.0.0.1',
-          'X-Real-IP': '127.0.0.1',
-        },
-      });
-    } finally {
-      clearTimeout(timer);
+    const response = await fetch(endpoint, {
+      signal: AbortSignal.timeout(config.directTimeoutMs),
+      headers: {
+        Accept: 'application/json',
+        'X-Forwarded-For': '127.0.0.1',
+        'X-Real-IP': '127.0.0.1',
+      },
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`SearXNG returned HTTP ${response.status}`);
     }
-    if (!response.ok) throw new Error(`SearXNG returned HTTP ${response.status}`);
     const payload = (await response.json()) as { results?: Array<Record<string, unknown>> };
     const maxResults = Math.max(1, Math.min(options.maxResults ?? 10, 50));
     const results: SearchResult[] = [];
     const seen = new Set<string>();
     for (const item of payload.results ?? []) {
       if (results.length >= maxResults) break;
-      const rawUrl = typeof item.url === 'string' ? item.url : '';
+      if (!item || typeof item.url !== 'string') continue;
       try {
-        const url = parsePublicUrl(rawUrl);
+        const url = parsePublicUrl(item.url);
         if (!allowedByDomain(url, options) || seen.has(url.toString())) continue;
         seen.add(url.toString());
         results.push({

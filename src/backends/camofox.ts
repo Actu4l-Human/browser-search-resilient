@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 import { classify } from '../classifier.js';
 import { config } from '../config.js';
 import { isSecurityPolicyError, resolvePublicUrl } from '../security/url.js';
@@ -6,17 +7,14 @@ import type { FetchAttempt, LinkResult } from '../types.js';
 import { normalizeWhitespace, truncate } from '../util/text.js';
 
 async function call(path: string, init?: RequestInit): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), config.browserTimeoutMs);
-  try {
-    return await fetch(`${config.camofoxUrl.replace(/\/$/, '')}${path}`, {
-      ...init,
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+  const response = await fetch(`${config.camofoxUrl.replace(/\/$/, '')}${path}`, {
+    ...init,
+    // fetch resolves at the headers. Keep the deadline active while callers read JSON.
+    signal: init?.signal ?? AbortSignal.timeout(config.browserTimeoutMs),
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+  });
+  if (!response.ok || init?.method === 'DELETE') await response.body?.cancel().catch(() => undefined);
+  return response;
 }
 
 function extractSnapshotText(payload: unknown): string {
@@ -64,6 +62,7 @@ async function waitForReady(tabId: string): Promise<void> {
     try {
       const evaluated = await call(`/tabs/${encodeURIComponent(tabId)}/evaluate`, {
         method: 'POST',
+        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
         headers: { Authorization: `Bearer ${config.camofoxApiKey}` },
         body: JSON.stringify({ userId: config.camofoxUserId, expression }),
       });
@@ -75,7 +74,8 @@ async function waitForReady(tabId: string): Promise<void> {
     } catch {
       // ignore transient evaluate errors during load
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await delay(Math.min(500, remaining));
   }
 }
 
