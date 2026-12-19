@@ -1,41 +1,14 @@
 import * as http from 'node:http';
 import * as https from 'node:https';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
-import type { LookupFunction } from 'node:net';
 import { performance } from 'node:perf_hooks';
 import { classify } from '../classifier.js';
 import { config } from '../config.js';
-import { isSecurityPolicyError, resolvePublicUrl, type ResolvedAddress } from '../security/url.js';
+import { createPinnedLookup, isSecurityPolicyError, resolvePublicUrl, type ResolvedAddress } from '../security/url.js';
 import { isAllowed } from '../security/robots.js';
 import type { FetchAttempt } from '../types.js';
 import { extractLinksFromDoc, extractTitleFromDoc, htmlToTextFromDoc, parseDocument, truncate } from '../util/text.js';
 import { extractPdfText, isPdf } from '../util/pdf.js';
-
-export function createPinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
-  return (_hostname, options, callback): void => {
-    if (options.all === true) {
-      callback(
-        null,
-        addresses.map(({ address, family }) => ({ address, family })),
-      );
-      return;
-    }
-
-    const requestedFamily = options.family;
-    const selected =
-      requestedFamily === 4 || requestedFamily === 6 ? addresses.find((candidate) => candidate.family === requestedFamily) : addresses[0];
-
-    if (!selected) {
-      callback(
-        new Error(requestedFamily ? `No validated IPv${requestedFamily} address available` : 'No validated DNS address available'),
-        [],
-      );
-      return;
-    }
-
-    callback(null, selected.address, selected.family);
-  };
-}
 
 interface RawResponse {
   status: number;
@@ -50,8 +23,10 @@ function requestOnce(url: URL, addresses: ResolvedAddress[], timeoutMs: number, 
     const selected = addresses[0];
     if (!selected) return reject(new Error('No validated DNS address available'));
 
+    const deadline = AbortSignal.timeout(timeoutMs);
     const request = transport.request(
       {
+        signal: deadline,
         protocol: url.protocol,
         hostname: url.hostname.replace(/^\[|\]$/g, ''),
         port: url.port || undefined,
@@ -70,10 +45,13 @@ function requestOnce(url: URL, addresses: ResolvedAddress[], timeoutMs: number, 
       (response: IncomingMessage) => {
         const chunks: Buffer[] = [];
         let bytes = 0;
+        response.once('error', reject);
         response.on('data', (chunk: Buffer) => {
           bytes += chunk.length;
           if (bytes > maxBytes) {
-            request.destroy(new Error(`Response exceeded ${maxBytes} bytes`));
+            // end can fire before the request's asynchronous error event.
+            reject(new Error(`Response exceeded ${maxBytes} bytes`));
+            response.destroy();
             return;
           }
           chunks.push(chunk);
@@ -88,8 +66,7 @@ function requestOnce(url: URL, addresses: ResolvedAddress[], timeoutMs: number, 
         });
       },
     );
-    request.setTimeout(timeoutMs, () => request.destroy(new Error(`Request timed out after ${timeoutMs}ms`)));
-    request.on('error', reject);
+    request.on('error', (error) => reject(deadline.aborted ? new Error(`Request timed out after ${timeoutMs}ms`) : error));
     request.end();
   });
 }

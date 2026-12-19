@@ -2,13 +2,23 @@ import { performance } from 'node:perf_hooks';
 import { config } from '../config.js';
 import { parsePublicUrl } from '../security/url.js';
 import type { SearchAttempt, SearchOptions, SearchResult, SearchResponse } from '../types.js';
+import { readServiceJson } from '../util/service-json.js';
+
+export function normalizeDomain(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+|\.$/g, '');
+}
 
 export function allowedByDomain(url: URL, options: SearchOptions): boolean {
-  const host = url.hostname.toLowerCase();
-  if (options.includeDomains?.length && !options.includeDomains.some((domain) => host === domain || host.endsWith(`.${domain}`)))
-    return false;
-  if (options.excludeDomains?.some((domain) => host === domain || host.endsWith(`.${domain}`))) return false;
-  return true;
+  const host = url.hostname.replace(/\.$/, '');
+  const matches = (value: string): boolean => {
+    const domain = normalizeDomain(value);
+    return domain !== '' && (host === domain || host.endsWith(`.${domain}`));
+  };
+  if (options.includeDomains?.length && !options.includeDomains.some(matches)) return false;
+  return !options.excludeDomains?.some(matches);
 }
 
 const ALLOWED_CATEGORIES = new Set(['general', 'images', 'videos', 'news', 'map', 'music', 'it', 'science', 'files', 'social media']);
@@ -32,31 +42,28 @@ export async function searchSearxng(query: string, options: SearchOptions = {}):
     const categories = sanitizeCategories(options.categories);
     if (categories?.length) endpoint.searchParams.set('categories', categories.join(','));
     if (options.timeRange) endpoint.searchParams.set('time_range', options.timeRange);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), config.directTimeoutMs);
-    let response: Response;
-    try {
-      response = await fetch(endpoint, {
-        signal: controller.signal,
-        headers: {
-          Accept: 'application/json',
-          'X-Forwarded-For': '127.0.0.1',
-          'X-Real-IP': '127.0.0.1',
-        },
-      });
-    } finally {
-      clearTimeout(timer);
+    const response = await fetch(endpoint, {
+      signal: AbortSignal.timeout(config.directTimeoutMs),
+      headers: {
+        Accept: 'application/json',
+        'X-Forwarded-For': '127.0.0.1',
+        'X-Real-IP': '127.0.0.1',
+      },
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`SearXNG returned HTTP ${response.status}`);
     }
-    if (!response.ok) throw new Error(`SearXNG returned HTTP ${response.status}`);
-    const payload = (await response.json()) as { results?: Array<Record<string, unknown>> };
+    const payload = (await readServiceJson(response, 'SearXNG')) as { results?: Array<Record<string, unknown>> } | null;
+    if (!Array.isArray(payload?.results)) throw new Error('SearXNG returned an invalid results list');
     const maxResults = Math.max(1, Math.min(options.maxResults ?? 10, 50));
     const results: SearchResult[] = [];
     const seen = new Set<string>();
-    for (const item of payload.results ?? []) {
+    for (const item of payload.results) {
       if (results.length >= maxResults) break;
-      const rawUrl = typeof item.url === 'string' ? item.url : '';
+      if (!item || typeof item.url !== 'string') continue;
       try {
-        const url = parsePublicUrl(rawUrl);
+        const url = parsePublicUrl(item.url);
         if (!allowedByDomain(url, options) || seen.has(url.toString())) continue;
         seen.add(url.toString());
         results.push({

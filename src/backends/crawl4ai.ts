@@ -3,6 +3,7 @@ import { classify } from '../classifier.js';
 import { config } from '../config.js';
 import { isSecurityPolicyError, resolvePublicUrl } from '../security/url.js';
 import type { FetchAttempt } from '../types.js';
+import { readServiceJson } from '../util/service-json.js';
 import { dedupeLinks, normalizeWhitespace, truncate } from '../util/text.js';
 import type { LinkCandidate } from '../util/text.js';
 
@@ -15,7 +16,6 @@ interface Crawl4aiPayload {
   content?: unknown;
   links?: unknown;
   status_code?: unknown;
-  error?: unknown;
 }
 
 function stringValue(value: unknown): string {
@@ -76,18 +76,19 @@ async function callCrawl4ai(url: string, maxCharacters: number, includeLinks: bo
     }),
   });
 
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = undefined;
-  }
-
   if (!response.ok) {
-    const detail = payload && typeof payload === 'object' ? stringValue((payload as Record<string, unknown>).detail) : '';
-    throw new Error(`Crawl4AI sidecar failed: HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(`Crawl4AI sidecar failed: HTTP ${response.status}`);
   }
-  return payload && typeof payload === 'object' ? (payload as Crawl4aiPayload) : {};
+  const payload = (await readServiceJson(response, 'Crawl4AI')) as Crawl4aiPayload | null;
+  if (
+    !payload ||
+    (payload.success !== undefined && typeof payload.success !== 'boolean') ||
+    (payload.success !== false && typeof payload.markdown !== 'string' && typeof payload.content !== 'string')
+  ) {
+    throw new Error('Crawl4AI returned an invalid extraction result');
+  }
+  return payload;
 }
 
 export async function fetchCrawl4ai(url: string, maxCharacters: number, includeLinks: boolean, query?: string): Promise<FetchAttempt> {
@@ -110,7 +111,7 @@ export async function fetchCrawl4ai(url: string, maxCharacters: number, includeL
         url,
         finalUrl,
         elapsedMs: Math.round(performance.now() - started),
-        reason: stringValue(payload.error) || 'Crawl4AI extraction failed',
+        reason: 'Crawl4AI extraction failed',
       };
     }
 

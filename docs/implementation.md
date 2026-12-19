@@ -32,7 +32,9 @@ The sidecar is connected only to `crawl4ai-control`. Its browser traffic uses `C
 
 Camofox is connected only to the internal `camofox-control` network. It has no direct Docker network with internet routing. Its configured HTTP proxy is `egress-proxy:3128`, which validates and DNS-pins every ordinary HTTP request and HTTPS `CONNECT` destination.
 
-The Camofox image fetches the Camoufox browser via a dedicated `camoufox-js fetch` build step into camoufox-js' default per-user cache and validates the executable through `camoufox-js`' own resolver. The server resolves the browser from the same cache at runtime. Because the newest `daijro/camoufox` release (`v152.0.2-alpha`, a GitHub prerelease) ships a fonts-only archive with no browser binary, the image patches `camoufox-js` to skip prereleases when selecting the asset, so `fetch` installs the latest usable non-prerelease (`v150.0.2-beta.25`). Revisit once `camoufox-js` filters prereleases upstream or a usable stable asset is republished.
+The Camofox image requests the exact Linux browser archive instead of selecting the latest upstream release. `camoufox-js` still writes the version metadata and uses its default per-user cache. The build verifies the archive before extraction, checks the resolved executable, and downloads the default add-ons and GeoIP data while the build has network access.
+
+To change the browser release, update `CAMOUFOX_BROWSER_VERSION` in `Dockerfile.camofox` and the corresponding `lin.x86_64` and `lin.arm64` SHA-256 digests in `docker/camofox/install-browser.mjs` together. Verify both [upstream release assets](https://github.com/daijro/camoufox/releases) and the server's Playwright compatibility before promoting the image.
 
 The orchestrator and Camofox still share a control network so the orchestrator can call the Camofox REST API. Set `BROWSER_SEARCH_API_KEY` so browser-originated traffic cannot invoke the orchestrator's MCP or REST tools without the bearer secret.
 

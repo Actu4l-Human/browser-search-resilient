@@ -3,7 +3,7 @@ import * as https from 'node:https';
 import * as net from 'node:net';
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { resolvePublicUrl, type ResolvedAddress } from './security/url.js';
+import { createPinnedLookup, resolvePublicUrl, type ResolvedAddress } from './security/url.js';
 
 const host = process.env.EGRESS_PROXY_HOST ?? '0.0.0.0';
 const port = Number.parseInt(process.env.EGRESS_PROXY_PORT ?? '3128', 10);
@@ -52,7 +52,6 @@ async function proxyHttp(request: IncomingMessage, response: ServerResponse): Pr
   try {
     const resolved = await resolvePublicUrl(targetUrl);
     const target = resolved.url;
-    const address = selectedAddress(resolved.addresses);
     const transport = target.protocol === 'https:' ? https : http;
 
     const upstream = transport.request(
@@ -63,7 +62,7 @@ async function proxyHttp(request: IncomingMessage, response: ServerResponse): Pr
         path: `${target.pathname}${target.search}`,
         method: request.method,
         headers: cleanHeaders(request.headers, target),
-        lookup: (_hostname, _options, callback) => callback(null, address.address, address.family),
+        lookup: createPinnedLookup(resolved.addresses),
         servername: target.hostname.replace(/^\[|\]$/g, ''),
       },
       (upstreamResponse) => {

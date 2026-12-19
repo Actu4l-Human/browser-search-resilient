@@ -2,7 +2,7 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import { TtlCache } from '../util/cache.js';
 import { config } from '../config.js';
-import { resolvePublicUrl } from './url.js';
+import { createPinnedLookup, resolvePublicUrl } from './url.js';
 
 export interface RobotsGroup {
   userAgents: string[];
@@ -16,7 +16,7 @@ interface RobotsRules {
 
 const cache = new TtlCache<string, RobotsRules>(config.robotsCacheTtlMs, 64);
 
-async function fetchRobots(origin: string): Promise<RobotsRules> {
+async function fetchRobots(origin: string): Promise<RobotsRules | undefined> {
   const cached = cache.get(origin);
   if (cached) return cached;
 
@@ -28,19 +28,25 @@ async function fetchRobots(origin: string): Promise<RobotsRules> {
       const transport = robotsUrl.protocol === 'https:' ? https : http;
       const req = transport.request(
         {
+          signal: AbortSignal.timeout(config.directTimeoutMs),
           protocol: robotsUrl.protocol,
           hostname: robotsUrl.hostname.replace(/^\[|\]$/g, ''),
           port: robotsUrl.port || undefined,
           path: '/robots.txt',
           method: 'GET',
           headers: { 'User-Agent': config.userAgent, Accept: 'text/plain', Connection: 'close' },
-          lookup: (_h, _o, cb) => cb(null, resolved.addresses[0]?.address ?? '', resolved.addresses[0]?.family ?? 4),
+          lookup: createPinnedLookup(resolved.addresses),
           servername: robotsUrl.hostname.replace(/^\[|\]$/g, ''),
         },
         (response) => {
+          response.once('error', reject);
           if (response.statusCode !== 200) {
-            response.resume();
-            resolve('');
+            if (response.statusCode === 429 || (response.statusCode ?? 0) >= 500) {
+              reject(new Error(`robots.txt unavailable: HTTP ${response.statusCode}`));
+            } else {
+              resolve('');
+            }
+            response.destroy();
             return;
           }
           const chunks: Buffer[] = [];
@@ -49,15 +55,15 @@ async function fetchRobots(origin: string): Promise<RobotsRules> {
           response.on('data', (chunk) => {
             bytes += chunk.length;
             if (bytes > limit) {
-              req.destroy(new Error(`robots.txt exceeded ${limit} bytes`));
+              reject(new Error(`robots.txt exceeded ${limit} bytes`));
+              response.destroy();
               return;
             }
-            chunks.push(Buffer.from(chunk));
+            chunks.push(chunk);
           });
           response.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
         },
       );
-      req.setTimeout(config.directTimeoutMs, () => req.destroy(new Error('robots.txt timeout')));
       req.on('error', reject);
       req.end();
     });
@@ -95,7 +101,9 @@ async function fetchRobots(origin: string): Promise<RobotsRules> {
     }
     flush();
   } catch {
-    // No robots.txt or fetch error: allow by default.
+    // Unreachable rules are not permission to crawl (RFC 9309 §2.3.1.4).
+    // Leave the failure uncached so a recovered origin can be checked again.
+    return undefined;
   }
   cache.set(origin, rules);
   return rules;
@@ -163,6 +171,7 @@ export async function isAllowed(url: string): Promise<boolean> {
   if (!config.robotsEnabled) return true;
   const parsed = new URL(url);
   const robots = await fetchRobots(`${parsed.protocol}//${parsed.host}`);
+  if (!robots) return false;
   const path = `${parsed.pathname}${parsed.search}`;
   return isPathAllowed(robots.rules, config.userAgent, path);
 }
