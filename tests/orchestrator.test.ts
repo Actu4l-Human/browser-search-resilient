@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { browserSearchResults, googleSearchUrl, health, webFetch } from '../src/orchestrator.js';
+import { searchSearxng } from '../src/search/searxng.js';
 
 test('webFetch terminates immediately when the requested URL is private', async () => {
   const response = await webFetch('http://127.0.0.1:1234', { backend: 'auto' });
@@ -59,6 +60,50 @@ test('browser fallback results preserve domain constraints', () => {
     results.map((result) => result.url),
     ['https://docs.nvidia.com/example'],
   );
+});
+
+test('browser fallback keeps legitimate support links and unwraps regional search redirects', () => {
+  const results = browserSearchResults(
+    [
+      { text: 'Search navigation', url: 'https://www.google.co.uk/search?q=help' },
+      { text: 'Static asset', url: 'https://www.gstatic.com/logo.png' },
+      { text: 'Sign in', url: 'https://accounts.google.com/login' },
+      { text: 'Support', url: 'https://www.google.co.uk/url?q=https%3A%2F%2Fsupport.example.com%2Fguide' },
+      { text: 'Same guide', url: 'https://support.example.com/guide' },
+      { text: 'Accounts', url: 'https://accounts.example.com/docs' },
+      { text: 'Unrelated name', url: 'https://notgoogle.com/article' },
+      { text: 'Unsafe redirect', url: 'https://www.google.com/url?url=http%3A%2F%2F127.0.0.1%2F' },
+    ],
+    10,
+    {},
+  );
+  assert.deepEqual(
+    results.map((result) => result.url),
+    ['https://support.example.com/guide', 'https://accounts.example.com/docs', 'https://notgoogle.com/article'],
+  );
+});
+
+test('both search backends enforce the same normalized include and exclude domains', async () => {
+  const options = { includeDomains: [' .Example.COM '], excludeDomains: ['Private.EXAMPLE.com.'] };
+  const links = [
+    { text: 'Public guide', url: 'https://support.example.com/guide' },
+    { text: 'Excluded', url: 'https://private.example.com/guide' },
+    { text: 'Different domain', url: 'https://notexample.com/guide' },
+  ];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ results: links });
+  try {
+    const primary = await searchSearxng('guide', options);
+    const fallback = browserSearchResults(links, 10, options);
+    for (const results of [primary.results, fallback]) {
+      assert.deepEqual(
+        results.map((result) => result.url),
+        ['https://support.example.com/guide'],
+      );
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('browser fallback query carries domain and category constraints', () => {

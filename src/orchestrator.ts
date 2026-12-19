@@ -5,7 +5,7 @@ import { fetchCamofox } from './backends/camofox.js';
 import { fetchCrawl4ai } from './backends/crawl4ai.js';
 import { fetchCloakBrowser } from './backends/cloakbrowser.js';
 import { fetchDirect } from './backends/direct.js';
-import { allowedByDomain, searchSearxng } from './search/searxng.js';
+import { allowedByDomain, normalizeDomain, searchSearxng } from './search/searxng.js';
 import { parsePublicUrl } from './security/url.js';
 import type {
   BackendName,
@@ -140,6 +140,9 @@ export function webFetch(url: string, options: FetchOptions = {}): Promise<Fetch
   return inFlight.register(webFetchImpl(url, options));
 }
 
+const GOOGLE_SEARCH_HOST = /^(?:www\.)?google\.(?:com|[a-z]{2}|(?:co|com)\.[a-z]{2})\.?$/;
+const GOOGLE_UTILITY_HOST = /^(?:accounts|consent)\.google\.com\.?$|(?:^|\.)gstatic\.com\.?$/;
+
 export function browserSearchResults(
   links: Array<{ text: string; url: string }> | undefined,
   maxResults: number,
@@ -150,11 +153,11 @@ export function browserSearchResults(
   for (const link of links ?? []) {
     try {
       const url = new URL(link.url);
-      const isGoogleHost = url.hostname === 'google.com' || url.hostname.endsWith('.google.com');
-      const redirected = isGoogleHost && url.pathname === '/url' ? url.searchParams.get('q') : null;
+      const redirected =
+        GOOGLE_SEARCH_HOST.test(url.hostname) && url.pathname === '/url' ? url.searchParams.get('q') || url.searchParams.get('url') : null;
       const target = redirected ? new URL(redirected) : url;
       if (!['http:', 'https:'].includes(target.protocol)) continue;
-      if (/google\.|gstatic\.|accounts\.|support\./i.test(target.hostname)) continue;
+      if (GOOGLE_SEARCH_HOST.test(target.hostname) || GOOGLE_UTILITY_HOST.test(target.hostname)) continue;
       const safeTarget = parsePublicUrl(target.toString());
       if (!allowedByDomain(safeTarget, options)) continue;
       const normalized = safeTarget.toString();
@@ -170,7 +173,7 @@ export function browserSearchResults(
 }
 
 function validDomain(value: string): string | undefined {
-  const candidate = value.trim().toLowerCase().replace(/^\.+/, '');
+  const candidate = normalizeDomain(value);
   if (!candidate || candidate.length > 253 || !/^[a-z0-9.-]+$/.test(candidate)) return undefined;
   try {
     return new URL(`http://${candidate}`).hostname;

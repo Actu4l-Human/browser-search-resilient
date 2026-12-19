@@ -3,12 +3,21 @@ import { config } from '../config.js';
 import { parsePublicUrl } from '../security/url.js';
 import type { SearchAttempt, SearchOptions, SearchResult, SearchResponse } from '../types.js';
 
+export function normalizeDomain(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+|\.$/g, '');
+}
+
 export function allowedByDomain(url: URL, options: SearchOptions): boolean {
-  const host = url.hostname.toLowerCase();
-  if (options.includeDomains?.length && !options.includeDomains.some((domain) => host === domain || host.endsWith(`.${domain}`)))
-    return false;
-  if (options.excludeDomains?.some((domain) => host === domain || host.endsWith(`.${domain}`))) return false;
-  return true;
+  const host = url.hostname.replace(/\.$/, '');
+  const matches = (value: string): boolean => {
+    const domain = normalizeDomain(value);
+    return domain !== '' && (host === domain || host.endsWith(`.${domain}`));
+  };
+  if (options.includeDomains?.length && !options.includeDomains.some(matches)) return false;
+  return !options.excludeDomains?.some(matches);
 }
 
 const ALLOWED_CATEGORIES = new Set(['general', 'images', 'videos', 'news', 'map', 'music', 'it', 'science', 'files', 'social media']);
