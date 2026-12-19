@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import manifest from '../package.json' with { type: 'json' };
 import { health, webFetch, webResearch, webSearch } from './orchestrator.js';
 import { fetchInputSchema, researchInputSchema, searchInputSchema } from './schemas.js';
 import { metrics } from './util/metrics.js';
@@ -12,7 +13,7 @@ function result(value: unknown) {
 }
 
 export function createServer(): McpServer {
-  const server = new McpServer({ name: 'resilient-browser-search', version: '0.2.1' });
+  const server = new McpServer({ name: 'resilient-browser-search', version: manifest.version });
 
   server.registerTool(
     'web_search',
