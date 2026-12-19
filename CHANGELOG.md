@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fetch the pinned Camoufox browser archive for Linux AMD64 and ARM64 and verify its SHA-256 before extraction, so a newer release cannot break an otherwise unchanged build.
+- Update affected production dependencies in the orchestrator and Camofox runtime while retaining the pinned Camofox server and Playwright versions.
+
 ## 0.2.2
 
 ### Fixed
