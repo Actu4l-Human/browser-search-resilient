@@ -28,16 +28,7 @@ class InFlightRegistry {
 
   async drain(timeoutMs: number): Promise<void> {
     if (this.tasks.size === 0) return;
-    for (const task of this.tasks) {
-      if (task.cancel) {
-        try {
-          await task.cancel();
-        } catch {
-          // Best-effort cancellation; the timeout still bounds shutdown.
-        }
-      }
-    }
-    await new Promise<void>((resolve) => {
+    return new Promise<void>((resolve) => {
       const finish = (): void => {
         clearTimeout(timer);
         this.onEmpty.delete(finish);
@@ -45,6 +36,17 @@ class InFlightRegistry {
       };
       const timer = setTimeout(finish, timeoutMs);
       this.onEmpty.add(finish);
+
+      // Install the deadline and empty listener before cancellation can settle
+      // any task. One slow or rejected callback must not hold up the others.
+      for (const task of this.tasks) {
+        const cancel = task.cancel;
+        if (!cancel) continue;
+        delete task.cancel;
+        void Promise.resolve()
+          .then(cancel)
+          .catch(() => undefined);
+      }
     });
   }
 }
