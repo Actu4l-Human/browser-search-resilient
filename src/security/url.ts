@@ -1,5 +1,5 @@
 import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { isIP, type LookupFunction } from 'node:net';
 
 export class SecurityPolicyError extends Error {
   constructor(message: string) {
@@ -15,6 +15,32 @@ export function isSecurityPolicyError(error: unknown): error is SecurityPolicyEr
 export interface ResolvedAddress {
   address: string;
   family: 4 | 6;
+}
+
+export function createPinnedLookup(addresses: ResolvedAddress[]): LookupFunction {
+  return (_hostname, options, callback): void => {
+    if (options.all === true) {
+      callback(
+        null,
+        addresses.map(({ address, family }) => ({ address, family })),
+      );
+      return;
+    }
+
+    const requestedFamily = options.family;
+    const selected =
+      requestedFamily === 4 || requestedFamily === 6 ? addresses.find((candidate) => candidate.family === requestedFamily) : addresses[0];
+
+    if (!selected) {
+      callback(
+        new Error(requestedFamily ? `No validated IPv${requestedFamily} address available` : 'No validated DNS address available'),
+        [],
+      );
+      return;
+    }
+
+    callback(null, selected.address, selected.family);
+  };
 }
 
 const BLOCKED_HOSTS = new Set([
