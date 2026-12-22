@@ -122,6 +122,25 @@ See `docs/clients.md` for Kilo, OpenCode, and Pydantic Deep configuration.
 - PDF responses (`application/pdf`) are extracted to text by the direct backend.
 - OpenMetrics are exposed at `/metrics`.
 
+## Development and testing
+
+Requires Node.js `^22.13.0 || >=24`:
+
+```bash
+npm ci
+npm run typecheck
+npm run lint
+npm test
+npm run test:coverage
+npm run build
+```
+
+Compiled entry points (after `npm run build`):
+
+- `npm start` — Fastify Streamable HTTP MCP (`/mcp`) and REST server (`dist/http.js`, default `127.0.0.1:8088`)
+- `npm run start:stdio` — stdio MCP transport (`dist/stdio.js`)
+- `npm run start:egress-proxy` — standalone DNS-pinning forward proxy (`dist/egress-proxy.js`, default port `3128`)
+
 ## Create a safe source archive
 
 Do not zip the working directory directly because it may contain `.env`, `node_modules`, build output, and Git metadata. Use:
