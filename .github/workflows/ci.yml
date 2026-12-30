@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: "${{ contains(fromJSON(vars.LOCAL_RUNNER_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LOCAL_RUNNER_ACTORS || '[]'), github.triggering_actor) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LOCAL_RUNNER_ACTORS || '[]'), github.event.pull_request.user.login))) && format('local-{0}-{1}-{2}', 'ubuntu-latest', github.run_id, github.run_attempt) || 'ubuntu-latest' }}"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -42,7 +42,7 @@ jobs:
           fi
 
   docker:
-    runs-on: ubuntu-latest
+    runs-on: "${{ contains(fromJSON(vars.LOCAL_RUNNER_ACTORS || '[]'), github.actor) && contains(fromJSON(vars.LOCAL_RUNNER_ACTORS || '[]'), github.triggering_actor) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.LOCAL_RUNNER_ACTORS || '[]'), github.event.pull_request.user.login))) && format('local-{0}-{1}-{2}', 'ubuntu-latest', github.run_id, github.run_attempt) || 'ubuntu-latest' }}"
     env:
       CAMOFOX_API_KEY: ci-placeholder-camofox-key
       CRAWL4AI_TOKEN: ci-placeholder-crawl4ai-token
